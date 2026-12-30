@@ -172,17 +172,24 @@ pub(super) fn editor_job(
             } else {
                 0.0
             };
-            job.append(
-                text.get(range).unwrap_or_default(),
-                0.0,
-                egui::TextFormat {
-                    font_id: font,
-                    extra_letter_spacing: spacing.clamp(-ed.size * 0.15, ed.size * 0.35) + ed.extras.char_spacing as f32 * scale,
-                    color: color32(look.color),
-                    italics: look.italic && !embedded,
-                    ..Default::default()
-                },
-            );
+            let fragment = text.get(range).unwrap_or_default();
+            let format = egui::TextFormat {
+                font_id: font,
+                extra_letter_spacing: spacing.clamp(-ed.size * 0.15, ed.size * 0.35) + ed.extras.char_spacing as f32 * scale,
+                color: color32(look.color),
+                italics: look.italic && !embedded,
+                ..Default::default()
+            };
+            if block.invisible {
+                // LayoutJob::append merges identical styles. Keep each recognised
+                // source range addressable without adding artificial spacing.
+                use egui::epaint::text::{ByteIndex, LayoutSection};
+                let start = ByteIndex(job.text.len());
+                job.text.push_str(fragment);
+                job.sections.push(LayoutSection { leading_space: 0.0, byte_range: start..ByteIndex(job.text.len()), format });
+            } else {
+                job.append(fragment, 0.0, format);
+            }
         }
     } else {
         job.append(
