@@ -31,6 +31,10 @@ pub const MAX_WORDS: usize = 50_000;
 /// codes ever reach the process, whatever the settings say.
 pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("en", "eng"),
+    ("bn", "ben"),
+    ("ben", "ben"),
+    ("bn+en", "ben+eng"),
+    ("ben+eng", "ben+eng"),
     ("de", "deu"),
     ("fr", "fra"),
     ("es", "spa"),
@@ -47,6 +51,8 @@ pub const LANGUAGE_CODES: &[(&str, &str)] = &[
 /// English names for [`LANGUAGE_CODES`] (dropdowns show code + name).
 pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("en", "English"),
+    ("bn", "Bengali"),
+    ("bn+en", "Bengali and English"),
     ("de", "German"),
     ("fr", "French"),
     ("es", "Spanish"),
@@ -299,13 +305,17 @@ impl TesseractCli {
     /// A `PDFCRAFT_TESSERACT` that is set but invalid fails closed: it is never replaced by
     /// the PATH search.
     pub fn find() -> Option<TesseractCli> {
-        TesseractCli::at(locate(std::env::var_os("PDFCRAFT_TESSERACT"), path_search)?)
+        let bundled = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("tesseract").join("tesseract.exe"))).filter(|p| p.is_file());
+        TesseractCli::at(locate(std::env::var_os("PDFCRAFT_TESSERACT").or_else(|| bundled.map(|p| p.into_os_string())), path_search)?)
     }
 
     /// Run `tesseract --list-langs` and parse it; also decides [`TesseractCli::available`].
     fn list_langs(&self) -> Result<Vec<(String, String)>, OcrError> {
         let (out, err) = self.run_capture(&["--list-langs"], self.timeout, self.max_output)?;
-        let codes = list_langs_from(&out, &err);
+        let mut codes = list_langs_from(&out, &err);
+        if codes.iter().any(|s| s == "ben") && codes.iter().any(|s| s == "eng") {
+            codes.push("ben+eng".into());
+        }
         if codes.is_empty() {
             return Err(OcrError::NoTesseract("--list-langs reported no languages".into()));
         }
@@ -370,6 +380,13 @@ impl TesseractCli {
                 .envs(std::env::vars().filter(|(k, _)| {
                     k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
                 }))
+                .envs(
+                    self.program
+                        .parent()
+                        .map(|dir| dir.join("tessdata"))
+                        .filter(|dir| dir.join("ben.traineddata").is_file() && std::env::var_os("TESSDATA_PREFIX").is_none())
+                        .map(|dir| ("TESSDATA_PREFIX", dir)),
+                )
                 .env("TMP", &dir.path)
                 .env("TEMP", &dir.path)
                 .spawn()
@@ -681,6 +698,7 @@ mod tests {
         assert_eq!(language_code("en"), "eng");
         assert_eq!(language_code(" EN "), "eng", "trimmed, case-insensitive");
         assert_eq!(language_code("de"), "deu");
+        assert_eq!(language_code("bn+en"), "ben+eng");
         assert_eq!(language_code("ZH"), "chi_sim");
         assert_eq!(language_code("ja"), "jpn");
         assert_eq!(language_code("ko"), "kor");

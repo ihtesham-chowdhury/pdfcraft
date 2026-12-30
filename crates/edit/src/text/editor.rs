@@ -86,6 +86,10 @@ pub fn text_editor_fonts(doc: &Document, page: usize) -> Result<Vec<TextEditorFo
 /// the new resource can complete matching source subsets or be chosen in a text style.
 pub fn register_text_font(doc: &mut Document, page: usize, bytes: &[u8]) -> Result<String, EditError> {
     pdfcraft_fonts::embedding::validate_document_input(bytes).map_err(EditError::Invalid)?;
+    register_local_face(doc, page, bytes)
+}
+pub(super) fn register_local_face(doc: &mut Document, page: usize, bytes: &[u8]) -> Result<String, EditError> {
+    pdfcraft_fonts::embedding::validate_local_edit_face(bytes).map_err(EditError::Invalid)?;
     let (_, postscript) = pdfcraft_fonts::embedding::names(bytes).map_err(EditError::Invalid)?;
     let p = page_dict(doc, page)?;
     let mut resources = p.dict.get(b"Resources").and_then(|o| doc.dict(o)).unwrap_or_default();

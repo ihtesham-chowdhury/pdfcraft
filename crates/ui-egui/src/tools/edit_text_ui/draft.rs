@@ -79,12 +79,26 @@ impl<'a> ParagraphCover<'a> {
     /// The paragraph laid out for the pass: by paint, which keeps it for finish, or by finish when no paint ran.
     fn lay_out(&self, cx: &impl FacesCx, ctx: &egui::Context) -> Laid {
         let (ed, scale) = (self.ed, self.scale);
-        let faces = source_faces(cx, self.doc, ed.page);
+        let mut faces = source_faces(cx, self.doc, ed.page);
+        if let Some(face) = ed.scan_face.as_ref()
+            && let Some((block, lines)) = ed.source.as_ref()
+        {
+            let key = format!("scan-edit-{}-{}", face.name, face.bytes.len());
+            let state = cx.document_face(&key, || {
+                let data = craft::ui::fonts::FaceBytes::new(Arc::from(face.bytes.as_slice()), 0);
+                move || Some(data)
+            });
+            if let craft::ui::fonts::FaceState::Ready(matched) = state {
+                for line in block.lines.iter().filter_map(|i| lines.get(*i)) {
+                    faces.insert(line.font.clone(), matched.clone());
+                }
+            }
+        }
         // The editor opens at the source size. Once text changes, show the real draft extent: single rows grow toward
         // the page edge, paragraphs rewrap at their source width, and the visible frame grows/shrinks vertically with
         // their rows. An OCR phrase (several stretched words on one scanned line) also grows rightwards.
         let single_run = ed.source.as_ref().is_some_and(|(block, _)| block.rows.len() == 1 || block.invisible);
-        let width = if !ed.multiline && single_run && !ed.text.contains('\n') && ed.has_changes() {
+        let width = if ed.extras.frame_width.is_none() && !ed.multiline && single_run && !ed.text.contains('\n') && ed.has_changes() {
             let job = editor_job(ctx, ed, &faces, &ed.text, scale, f32::INFINITY);
             let natural = ctx.fonts_mut(|f| f.layout_job(job)).size().x;
             natural.max(ed.size * 0.4).min(self.room)
@@ -96,7 +110,13 @@ impl<'a> ParagraphCover<'a> {
         let visible = Rect::from_min_size(ed.rect.min, measured.rect.size().max(vec2(1.0, 1.0)));
         // Unsupported source programs use an interface fallback whose glyph advances can differ from the PDF's. Keep
         // every visible row inside the growing frame.
-        let live = self.draft_rect.map_or(visible, |bounds| bounds.union(visible));
+        let live = if ed.extras.frame_width.is_some() {
+            Rect::from_min_size(ed.rect.min, egui::vec2(width, visible.height().max(ed.size)))
+        } else if ed.source.as_ref().is_some_and(|(b, _)| b.rotation.abs() > 0.01) {
+            if ed.has_changes() { visible } else { ed.rect }
+        } else {
+            self.draft_rect.map_or(visible, |bounds| bounds.union(visible))
+        };
         Laid { faces, width, overflow, live }
     }
 }

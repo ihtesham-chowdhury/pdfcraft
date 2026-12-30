@@ -124,7 +124,7 @@ pub(super) fn editor_job(
                 let rect = row
                     .iter()
                     .filter_map(|i| lines.get(*i))
-                    .map(|l| l.rect)
+                    .map(|l| l.frame_rect())
                     .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
                 rect.is_some_and(|r| ((r[0] + r[2] - block.rect[0] - block.rect[2]) / 2.0).abs() < block.size)
             });
@@ -139,6 +139,9 @@ pub(super) fn editor_job(
             let base = phrase.unwrap_or(line.size);
             let mut look = source_look(&line.base_font, base, line.color, line.bold, line.italic);
             look.size = base;
+            if block.invisible {
+                look = ed.look.clone();
+            }
             if ed.look.family != ed.look0.family || ed.family_chosen {
                 look.family = ed.look.family;
             }
@@ -163,14 +166,18 @@ pub(super) fn editor_job(
                 font.family = face.family();
             }
             let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
-            let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
-            let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
+            let target_width = ((line.frame_rect()[2] - line.frame_rect()[0]) * look.size / base.max(0.01)) as f32 * scale;
+            let spacing = if original_face && !(block.invisible && text != ed.original) {
+                (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32
+            } else {
+                0.0
+            };
             job.append(
                 text.get(range).unwrap_or_default(),
                 0.0,
                 egui::TextFormat {
                     font_id: font,
-                    extra_letter_spacing: spacing + ed.extras.char_spacing as f32 * scale,
+                    extra_letter_spacing: spacing.clamp(-ed.size * 0.15, ed.size * 0.35) + ed.extras.char_spacing as f32 * scale,
                     color: color32(look.color),
                     italics: look.italic && !embedded,
                     ..Default::default()
@@ -215,12 +222,14 @@ pub(super) fn editor_galley(
             let rect = row
                 .iter()
                 .filter_map(|i| lines.get(*i))
-                .map(|l| l.rect)
+                .map(|l| l.frame_rect())
                 .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
-            Some((first.baseline()[1], rect))
+            Some((first.frame_origin().1, rect))
         })
         .collect();
     let Some((first_baseline, first_rect)) = sources.first().copied() else { return galley };
+    let top = sources.iter().map(|r| r.1[3]).fold(first_rect[3], f64::max);
+    let left = sources.iter().map(|r| r.1[0]).fold(first_rect[0], f64::min);
     let leading = if ed.extras.line_spacing > 0.0 {
         ed.extras.line_spacing * ed.look.size
     } else {
@@ -249,7 +258,7 @@ pub(super) fn editor_galley(
         let ratio = if changed_size { ed.look.size / ed.look0.size.max(0.01) } else { 1.0 };
         let ascent = (source_rect[3] - sources.get(index).map_or(last_baseline, |s| s.0)) as f32 * scale * ratio as f32;
         let descent = (sources.get(index).map_or(last_baseline, |s| s.0) - source_rect[1]) as f32 * scale * ratio as f32;
-        let base_y = (block.rect[3] - baseline) as f32 * scale;
+        let base_y = (top - baseline) as f32 * scale;
         let row = Arc::make_mut(&mut placed.row);
         placed.pos.y = base_y - ascent;
         let free = (width - row.size.x).max(0.0);
@@ -258,7 +267,7 @@ pub(super) fn editor_galley(
             Some(pdfcraft_engine::TextAlign::Right) => free,
             Some(pdfcraft_engine::TextAlign::Left | pdfcraft_engine::TextAlign::Justify) => 0.0,
             None if centered => (width - row.size.x) / 2.0,
-            None => (source_rect[0] - block.rect[0]) as f32 * scale,
+            None => (source_rect[0] - left) as f32 * scale,
         };
         for glyph in &mut row.glyphs {
             let dy = ascent - glyph.pos.y;

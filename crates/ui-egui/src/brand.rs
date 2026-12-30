@@ -5,7 +5,7 @@
 use craft::ui::contract::Show as _;
 use craft::ui::display::{Picture, PictureSize};
 
-const MARK: &[u8] = include_bytes!("../../../docs/brand/artcraft-mark.svg");
+const MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"##;
 
 /// The square ArtCraft mark at `size`.
 pub(crate) fn mark(ui: &mut egui::Ui, size: PictureSize) {

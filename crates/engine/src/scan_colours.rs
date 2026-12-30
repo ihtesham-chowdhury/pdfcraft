@@ -16,7 +16,12 @@ const RING: f32 = 4.0;
 
 /// The paper and ink colours (RGB 0–1) of invisible paragraph `b` on `page`, or `None` when the
 /// paragraph is visible text or the page can't be read.
-pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b: &TextBlock) -> Option<([f64; 3], [f64; 3])> {
+pub(crate) fn sample(
+    cos: &pdfcraft_cos::Document,
+    info: &PageInfo,
+    page: usize,
+    b: &TextBlock,
+) -> Option<([f64; 3], [f64; 3], Option<pdfcraft_fonts::scan_match::Face>)> {
     if !b.invisible {
         return None;
     }
@@ -80,5 +85,79 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
         sum.map(|v| v / darkest.len() as f64)
     };
     let ink = if luma(&paper) - luma(&ink) < 0.25 { [0.0; 3] } else { ink };
-    Some((paper, ink))
+    let face = if b.rows.len() == 1 && b.text.len() <= 128 && b.text.is_ascii() {
+        use pdfcraft_fonts::scan_match::{H, W};
+        let threshold = (luma(&ink) + luma(&paper)) * 0.5;
+        let mut points = Vec::new();
+
+        for (i, px) in shot.rgba.as_chunks::<4>().0.iter().enumerate() {
+            let stride = shot.width.max(1) as usize;
+            let x = (tx0 as f32 + (i % stride) as f32 + 0.5) / scale;
+            let y = (ty0 as f32 + (i / stride) as f32 + 0.5) / scale;
+            if x >= x0 && x <= x1 && y >= y0 && y <= y1 && luma(&[px[0], px[1], px[2]].map(|c| f64::from(c) / 255.)) < threshold {
+                if points.len() >= 100_000 {
+                    return Some((paper, ink, None));
+                }
+                points.push((x, y));
+            }
+        }
+        let compare = |rect: [f32; 4], text: &str| {
+            let [x0, y0, x1, y1] = rect;
+            let pixels = points.iter().copied().filter(|&(x, y)| x >= x0 && x <= x1 && y >= y0 && y <= y1);
+            let [left, top, right, bottom] =
+                pixels.clone().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |b, (x, y)| {
+                    [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+                });
+            let w = right - left + 1. / scale;
+            let h = bottom - top + 1. / scale;
+            if w <= 3. || h <= 2. || pixels.clone().take(16).count() < 16 {
+                return None;
+            }
+            let mut mask = vec![false; W * H];
+            // Sample at cell centres. An intersecting-pixel test artificially
+            // thickens thin stems, especially on wide phrases.
+            for (x, y) in pixels {
+                let col = (x - left) * W as f32 / w;
+                let row = (bottom - y) * H as f32 / h;
+                for j in row.round() as usize..((row + H as f32 / (scale * h)).round() as usize).min(H) {
+                    for k in col.round() as usize..((col + W as f32 / (scale * w)).round() as usize).min(W) {
+                        if let Some(m) = mask.get_mut(j * W + k) {
+                            *m = true
+                        }
+                    }
+                }
+            }
+            pdfcraft_fonts::scan_match::compare(&mask, f64::from(w / h), f64::from(h), b.size, text)
+        };
+        let mut votes = Vec::new();
+        if b.text.len() > 24
+            && b.lines.len() > 2
+            && let Ok(lines) = pdfcraft_edit::text_lines(cos, page)
+        {
+            for l in b.lines.iter().filter_map(|i| lines.get(*i)).filter(|l| (4..=20).contains(&l.text.trim().len())).take(7) {
+                let [x, y, r, t] = l.rect.map(|v| v as f32);
+                let a = info.user_to_view(x, y);
+                let z = info.user_to_view(r, t);
+                if let Some(f) = compare([a[0].min(z[0]), a[1].min(z[1]), a[0].max(z[0]), a[1].max(z[1])], l.text.trim()) {
+                    votes.push(f);
+                }
+            }
+        }
+        votes.sort_by(|a, b| a.size.total_cmp(&b.size));
+        let winner = votes.iter().max_by_key(|f| votes.iter().filter(|v| v.name == f.name).count());
+        if let Some(f) = winner
+            && votes.iter().filter(|v| v.name == f.name).count() >= 2
+        {
+            let mut chosen = f.clone();
+            if let Some(median) = votes.get(votes.len() / 2) {
+                chosen.size = median.size;
+            }
+            Some(chosen)
+        } else {
+            compare(word, b.text.trim())
+        }
+    } else {
+        None
+    };
+    Some((paper, ink, face))
 }

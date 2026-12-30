@@ -497,6 +497,7 @@ pub fn replace_block(doc: &mut Document, page: usize, block: usize, text: &str) 
 /// Formatting for a rewritten paragraph (`None` keeps the paragraph's own).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BlockStyle {
+    pub scan_face: Option<pdfcraft_fonts::scan_match::Face>,
     /// Disjoint UTF-8 ranges in the replacement, each preserving unspecified source style.
     pub ranges: Vec<RangeStyle>,
     /// Explicit page font resource or bundled document-font choice from the page font inventory.

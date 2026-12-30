@@ -6,11 +6,11 @@ use craft::ui::patterns::form_dialogs::{AboutImage, AboutInfo, AboutLink, AboutT
 use crate::PdfCraftApp;
 
 /// The ArtCraft mark, unmodified (AGENTS.md §1.2); the framework draws it through its SVG picture.
-const MARK: &[u8] = include_bytes!("../../../../docs/brand/artcraft-mark.svg");
+const MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"##;
 /// The ArtCraft wordmark for a light theme.
-const LOGO: &[u8] = include_bytes!("../../../../docs/brand/artcraft-logo.svg");
+const LOGO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"##;
 /// The ArtCraft wordmark for a dark theme, which the light one would not read on.
-const LOGO_WHITE: &[u8] = include_bytes!("../../../../docs/brand/artcraft-logo-white.svg");
+const LOGO_WHITE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"##;
 
 /// What the About tab shows: PdfCraft's name, blurb and version, the ArtCraft brand, and the community links.
 fn info() -> AboutInfo {

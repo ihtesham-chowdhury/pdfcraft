@@ -404,3 +404,5 @@ mod tests {
         assert!(narrow.iter().all(|l| helvetica_width(l, 10.0) <= 100.0), "{narrow:?}");
     }
 }
+
+pub mod scan_match;

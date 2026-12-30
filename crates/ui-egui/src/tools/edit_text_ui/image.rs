@@ -625,9 +625,16 @@ pub(crate) fn picture_parts(
         return Vec::new();
     }
     let selected = selection.map(|s| s.index);
+    let editing_scan = doc.text_blocks(page).iter().any(|b| b.invisible);
     doc.page_images(page)
         .iter()
         .enumerate()
+        .filter(|(index, image)| {
+            !editing_scan
+                || image.is_form
+                || selected == Some(*index)
+                || xf.user_rect(&doc.info, page, image.visible_rect.unwrap_or(image.rect).map(|v| v as f32)).area() < xf.rect.area() * 0.7
+        })
         .map(|(index, image)| {
             let quad = picture_quad(&xf, &doc.info, page, image);
             let visible = image.visible_rect.map(|r| xf.user_rect(&doc.info, page, r.map(|v| v as f32)).intersect(placed.rect));

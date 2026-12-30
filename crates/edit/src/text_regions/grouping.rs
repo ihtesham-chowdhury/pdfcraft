@@ -242,7 +242,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let gap = line.frame_rect()[0] - prev.frame_rect()[2];
             // OCR words (invisible text over a scan) join only across a word space: a wider gap
             // is a table cell or a tab stop, which a rewrite would close up.
-            let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
+            let prose = prev.text.chars().filter(|c| c.is_alphabetic()).count() >= 2 && line.text.chars().filter(|c| c.is_alphabetic()).count() >= 2;
+            let limit = if prose { 0.78 } else { 0.6 };
+            let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * limit));
             scanned
                 && (mixed || same_style(prev, line))
                 && same_plane(prev, line)
@@ -345,8 +347,23 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 .or(stated)
                 .or(repeated)
                 .map_or_else(|| following.map_or(tol * 2.05, |lead| (lead * 1.35).min(tol * 2.05)), |lead| lead * 1.5);
-            // OCR lines stay apart: the scan fixes where each one is, so they never rewrap together.
-            (!mixed || !(invisible(prev) || invisible(first)))
+            // A long prose line may continue within the same column. Avoid
+            // joining short labels, price columns, separate lists and totals.
+            let continuation = invisible(prev)
+                && invisible(first)
+                && (pr[0] - frame[0]).abs() < tol * 0.55
+                && pr[2] - pr[0] > tol * 18.
+                && frame[2] <= pr[2] + tol
+                && gap < tol * 1.55
+                && prev.size.min(first.size) > tol * 0.78
+                && prev_row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.text.split_whitespace()).take(5).count() == 5
+                && row.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.text.split_whitespace()).take(2).count() == 2
+                && prev_row
+                    .iter()
+                    .chain(row.iter())
+                    .filter_map(|i| lines.get(*i))
+                    .all(|l| !l.text.contains([':', '=', '|']) && !l.text.chars().any(|c| c.is_ascii_digit()));
+            (!mixed || !(invisible(prev) || invisible(first)) || continuation)
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
                 // The rewrite sets every row in the first one's horizontal scale.

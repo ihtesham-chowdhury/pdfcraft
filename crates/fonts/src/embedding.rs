@@ -50,7 +50,7 @@ pub fn names(bytes: &[u8]) -> Result<(String, String), String> {
 
 /// A selected external font is document input. Require its own open-licence declaration;
 /// never turn a proprietary system-interface fallback into an exported PDF font.
-pub fn validate_document_input(bytes: &[u8]) -> Result<(), String> {
+pub fn validate_local_edit_face(bytes: &[u8]) -> Result<(), String> {
     use skrifa::string::StringId;
     let (family, _) = names(bytes)?;
     let key = face_key(&family);
@@ -62,6 +62,14 @@ pub fn validate_document_input(bytes: &[u8]) -> Result<(), String> {
     if any_name_record(&f, &[StringId::COPYRIGHT_NOTICE, StringId::MANUFACTURER], |t| t.to_ascii_lowercase().contains("adobe")) != Some(false) {
         return Err("Adobe-authored font assets are excluded by the project's asset policy".into());
     }
+    Ok(())
+}
+
+/// The private fork permits editable, full installed faces only for Edit Text.
+pub fn validate_document_input(bytes: &[u8]) -> Result<(), String> {
+    validate_local_edit_face(bytes)?;
+    use skrifa::string::StringId;
+    let f = FontRef::new(bytes).map_err(|e| e.to_string())?;
     let licences = ["SIL OPEN FONT", "SIL Open Font", "Apache License", "Ubuntu Font Licence", "Bitstream Vera", "MIT License"];
     if any_name_record(&f, &[StringId::LICENSE_DESCRIPTION], |t| licences.iter().any(|l| t.contains(l))) != Some(true) {
         return Err("select an openly licensed font whose name table declares its licence (OFL, Apache, Ubuntu, Bitstream Vera or MIT)".into());

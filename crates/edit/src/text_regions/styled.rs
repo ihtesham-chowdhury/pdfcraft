@@ -721,7 +721,7 @@ fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextB
     if !dx.is_finite() || !dy.is_finite() || style.width.is_some_and(|width| !width.is_finite()) {
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
-    let natural = if block.invisible || block.rows.len() == 1 {
+    let natural = if block.rows.len() == 1 {
         (page.crop(doc)[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         block.rect[2] - block.rect[0]
@@ -1953,7 +1953,20 @@ pub(crate) fn rewrite_styled_block(
         w
     };
     let mut calibration = calibration_factors(lines, &chars, &metrics, style, &overrides, space_of);
-    fit_to_phrase(&mut calibration, lines, phrase_size);
+    if block.invisible && style.scan_face.is_some() && style.resource.is_some() {
+        // Undo the search layer's per-word horizontal stretch. A newly
+        // selected typeface has its own measured advances and word spaces.
+        for &i in &block.lines {
+            if let Some(line) = lines.get(i) {
+                let ratio = line.origin.k / across(line).max(1e-6);
+                if ratio.is_finite() {
+                    calibration.insert(i, ratio.clamp(0.1, 10.));
+                }
+            }
+        }
+    } else {
+        fit_to_phrase(&mut calibration, lines, phrase_size);
+    }
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
         let Some(m) = metrics.get(&item.2) else { return 0.0 };

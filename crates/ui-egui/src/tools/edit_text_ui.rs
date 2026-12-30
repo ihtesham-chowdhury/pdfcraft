@@ -269,6 +269,7 @@ pub struct LineEditor {
     /// The session's selection in chars of `text`; an empty one is the caret.
     pub selection: Option<TextSelection>,
     pub font_resource: Option<String>,
+    scan_face: Option<pdfcraft_fonts::scan_match::Face>,
     pub page: usize,
     pub block: usize,
     pub text: String,
@@ -332,6 +333,7 @@ impl PartialEq for LineEditor {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Extras {
+    pub frame_width: Option<f64>,
     pub underline: bool,
     pub line_spacing: f64,
     /// Space between paragraphs in points (a line break in the box starts one); 0 = unset (a
@@ -343,7 +345,7 @@ pub struct Extras {
 
 impl Default for Extras {
     fn default() -> Self {
-        Extras { underline: false, line_spacing: 0.0, paragraph_spacing: 0.0, char_spacing: 0.0, scale: 100.0 }
+        Extras { frame_width: None, underline: false, line_spacing: 0.0, paragraph_spacing: 0.0, char_spacing: 0.0, scale: 100.0 }
     }
 }
 
@@ -406,6 +408,7 @@ impl LineEditor {
     pub fn style(&self) -> pdfcraft_engine::BlockStyle {
         let (l, o) = (&self.look, &self.look0);
         let mut style = pdfcraft_engine::BlockStyle {
+            width: self.extras.frame_width,
             resource: self.font_resource.clone(),
             family: (l.family != o.family || self.family_chosen || l.bold != o.bold || l.italic != o.italic).then_some((l.family, l.bold, l.italic)),
             size: (self.size_chosen || l.size != o.size).then_some(l.size),
@@ -505,6 +508,9 @@ impl LineEditor {
             return self.current_formatting(sources);
         };
 
+        if block.invisible {
+            return self.current_formatting(sources);
+        }
         let spans = block.edited_spans(&self.text);
         let matching_lines: Vec<&pdfcraft_engine::TextLine> = match self.selection.filter(|s| !s.is_empty()) {
             Some(selection) => {
@@ -633,10 +639,9 @@ fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, rect: [f64; 4]) ->
     xf.user_rect(info, page, rect.map(|v| v as f32)).expand(2.0)
 }
 
-/// The width handles need the page upright (or upside down): on a quarter-turned page the
-/// screen's horizontal is the paragraph's vertical.
+/// Map screen edges back through the page rotation before committing a width.
 fn has_edges(info: &DocInfo, page: usize) -> bool {
-    info.pages.get(page).is_some_and(|p| p.rotation % 180 == 0)
+    info.pages.get(page).is_some()
 }
 
 pub(crate) fn user_box(xf: &PageXform, info: &DocInfo, page: usize, r: Rect) -> [f64; 4] {
@@ -833,17 +838,30 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
     let b = paragraph_box(&xf, &doc.info, page, l.rect);
     session.image_selection = None;
     let source_lines = doc.text_lines(page);
-    let text = l.editor_text.clone();
+    let text = if l.invisible && l.rows.len() > 1 { l.reflow_text.clone() } else { l.editor_text.clone() };
     // Screen pixels per point, from the box's width.
-    let scale = (b.width() - 4.0) / ((l.rect[2] - l.rect[0]).max(1.0) as f32);
+    let scale = xf.rect.width() / doc.info.pages.get(page).map_or(1.0, |p| p.width.max(1.0));
     // How far the editor box may grow: a single-line paragraph's rewrite grows to the
     // page's right edge, a multi-line paragraph rewraps to its own width.
     let right = xf.rect.right().min(geo.viewport.right()) - 6.0;
     let max_width = if l.rows.len() == 1 { (right - b.left()).max(b.width()) } else { b.width() };
-    let look = look_of(l);
+    let mut look = look_of(l);
+    let mut source = l.clone();
+    let scan_face = if l.invisible { doc.scan_text_face(page, block) } else { None };
+    if let Some(face) = &scan_face {
+        look.family = if face.serif { pdfcraft_engine::FontFamily::Times } else { pdfcraft_engine::FontFamily::Helvetica };
+        look.bold = face.bold;
+        look.italic = face.italic;
+        look.size = face.size;
+        source.size = face.size;
+        source.base_font = face.name.clone();
+        source.bold = face.bold;
+        source.italic = face.italic;
+    }
     session.line_editor = Some(LineEditor {
         selection: None,
         font_resource: None,
+        scan_face,
         page,
         block,
         history: TypingHistory::new(Typed::of(text.clone(), None, look.aligns.clone())),
@@ -852,7 +870,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         rect: b,
         source_rect: l.rect.map(|v| v as f32),
         multiline: l.rows.len() > 1,
-        source: Some((l.clone(), source_lines)),
+        source: Some((source, source_lines)),
         overflow: false,
         max_width,
         size: (l.size as f32 * scale).clamp(8.0, 72.0),
@@ -1051,9 +1069,16 @@ fn width_frame(
     let (from, to) = (user_box(&xf, info, page, b), user_box(&xf, info, page, preview));
     // The new width in user space: the box's change, added to the paragraph's own. A moved left side
     // (in user space; on an upside-down page that's the screen's right edge) moves the paragraph with it.
-    let width = (l.rect[2] - l.rect[0]) + (to[2] - to[0]) - (from[2] - from[0]);
-    let shift = to[0] - from[0];
-    let style = pdfcraft_engine::BlockStyle { width: Some(width), offset: (shift != 0.0).then_some([shift, 0.0]), ..Default::default() };
+    let turned = info.pages.get(page)?.rotation % 180 != 0;
+    let (width, shift) = if turned {
+        ((l.rect[3] - l.rect[1]) + (to[3] - to[1]) - (from[3] - from[1]), [0., if l.rotation < 0. { to[3] - from[3] } else { to[1] - from[1] }])
+    } else {
+        (
+            (l.rect[2] - l.rect[0]) + (to[2] - to[0]) - (from[2] - from[0]),
+            [if l.rotation.abs() > 90. { to[2] - from[2] } else { to[0] - from[0] }, 0.],
+        )
+    };
+    let style = pdfcraft_engine::BlockStyle { width: Some(width), offset: (shift != [0., 0.]).then_some(shift), ..Default::default() };
     // `editor_text` has a newline for every visual row, so a wrap would come back as a hard break and
     // a wider box would not reflow it. `reflow_text` rejoins a wrap and keeps a newline that was typed.
     Some(Edit::EditTextBlock { page, block, text: l.reflow_text.clone(), style })
@@ -1271,9 +1296,12 @@ fn editor_session(
     // while the format panel was open.
     ed.rect = xf.user_rect(info, ed.page, ed.source_rect);
     ed.max_width = ed.rect.width();
-    let scale = (ed.rect.width() / (ed.source_rect[2] - ed.source_rect[0]).abs().max(0.01)).max(0.01);
+    let scale = (xf.rect.width() / info.pages.get(page)?.width.max(1.0)).max(0.01);
     ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
     let text_color = color32(ed.look.color);
+    if let Some(w) = ed.extras.frame_width {
+        ed.rect.set_width((w as f32 * scale).max(1.0));
+    }
     // A one-row draft grows toward the page's right edge.
     let room = (xf.rect.right() - ed.rect.left() - 36.0 * scale).max(ed.rect.width());
     // The layout in the paragraph's source faces, and the cover under the editor until the textless
@@ -1281,6 +1309,29 @@ fn editor_session(
     let cover = ed.has_changes() && !background_ready;
     let laid = ParagraphCover::new(doc, ed, scale, room, draft_rect, cover).show_at(ui, page_clip);
     let (faces, width, live) = (laid.faces, laid.width, laid.live);
+    // Keep the right-hand grip live while typing, including on turned scans.
+    // The width is stored in PDF points, independent of the current zoom.
+    let handle = egui::Rect::from_center_size(live.right_center() + egui::vec2(6., 0.), egui::vec2(11., 16.));
+    if handle.intersects(page_clip) {
+        let grip = ui
+            .interact(handle.intersect(page_clip), ui.scope_id().with(("edit-width", page, block)), egui::Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        ui.painter().rect_filled(handle.shrink(2.), 2., ui.visuals().selection.bg_fill);
+        if grip.dragged()
+            && let Some(p) = grip.interact_pointer_pos()
+        {
+            let available = (xf.rect.right() - ed.rect.left()).max(ed.size);
+            let w = (p.x - 6. - ed.rect.left()).clamp(ed.size, available);
+            ed.extras.frame_width = Some(f64::from(w / scale));
+            ed.focus = true;
+            ctx.request_repaint();
+            return None;
+        }
+        if grip.is_pointer_button_down_on() || grip.drag_stopped() {
+            ed.focus = true;
+            return None;
+        }
+    }
     let frame = [rect_path(doc_rect(&body.view, live.expand(2.0)))];
     let _ = SelectionOutline::solid(tl!("Text editing line").to_string(), &frame).show_at(ui, page_clip);
     ed.overflow = laid.overflow;
@@ -1528,6 +1579,7 @@ mod tests {
         let ed = LineEditor {
             selection: None,
             font_resource: None,
+            scan_face: None,
             page: 0,
             block: 0,
             text: block.text.clone(),
@@ -1549,6 +1601,17 @@ mod tests {
             history: TypingHistory::new(Typed::of(block.text.clone(), None, vec![None, None])),
         };
         (app, ed)
+    }
+
+    #[test]
+    fn resized_draft_keeps_text_and_width_together() {
+        let (_, mut ed) = preview_app();
+        ed.text = "Monthly Rental".into();
+        ed.extras.frame_width = Some(145.);
+        assert!(ed.has_changes());
+        let Some(Edit::EditTextBlock { text, style, .. }) = finished_edit(ed) else { panic!("expected a text edit") };
+        assert_eq!(text, "Monthly Rental");
+        assert_eq!(style.width, Some(145.));
     }
 
     #[test]
@@ -1796,6 +1859,7 @@ mod tests {
             overflow: false,
             selection: None,
             font_resource: None,
+            scan_face: None,
             source: None,
             multiline: false,
             size: 12.0,

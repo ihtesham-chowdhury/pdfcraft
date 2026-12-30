@@ -1088,6 +1088,29 @@ pub(crate) fn rewrite_block_from(
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    let mut resolved;
+    let style = if b.invisible
+        && style.family.is_none()
+        && style.resource.is_none()
+        && style.ranges.is_empty()
+        && let Some(face) = &style.scan_face
+        && let Some(input) = text.filter(|s| !s.is_empty())
+        && pdfcraft_fonts::embedding::covers(&face.bytes, input)
+    {
+        resolved = style.clone();
+        resolved.size.get_or_insert(face.size);
+        if first.upright() {
+            let resource = super::editor::register_local_face(doc, page, &face.bytes)?;
+            resolved.resource = Some(resource);
+            res = page_dict(doc, page)?.dict.get(b"Resources").and_then(|o| doc.dict(o)).unwrap_or_default();
+            fonts_res = res.get(b"Font").and_then(|o| doc.dict(o)).unwrap_or_default();
+        } else {
+            resolved.family = Some((if face.serif { crate::added::Family::Times } else { crate::added::Family::Helvetica }, face.bold, face.italic));
+        }
+        &resolved
+    } else {
+        style
+    };
     let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style)?;
     if dispatch.use_styled_path && style.align == Some(crate::added::Align::Justify) {
         return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
@@ -1152,13 +1175,23 @@ pub(crate) fn rewrite_block_from(
     // Turned text is left alone: its centre lives along its own baseline, not in page space.
     let crop = p.crop(doc);
     let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
-    let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
+    let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: b.rows.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
     let align = if centred { Some(crate::added::Align::Center) } else { style.align.or(rtl.then_some(crate::added::Align::Right)) };
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
-    let tm = emit_text_matrix(o, emit)?;
+    let mut tm = emit_text_matrix(o, emit)?;
+    if b.invisible && style.scan_face.is_some() && style.scale.is_none() {
+        // The hidden layer stretches each word independently. A newly composed
+        // line must use the writing face's advances in both axes.
+        let world = Matrix(o.tm).then(&Matrix(o.ctm)).0;
+        let adjustment = k / world[0].hypot(world[1]).max(1e-6);
+        if adjustment.is_finite() && (0.1..=10.0).contains(&adjustment) {
+            tm[0] *= adjustment;
+            tm[1] *= adjustment;
+        }
+    }
     let type3 = if !reuse && needs_type3(&flat) {
         let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
         Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs)?)
@@ -1180,11 +1213,8 @@ pub(crate) fn rewrite_block_from(
         scale: o_state.scale,
         k,
     };
-    let width = if !upright && style.width.is_none() && members.len() == 1 {
-        turned_line_width(first, crop, [dx, dy], width, &text, &advance)
-    } else {
-        width
-    };
+    let width =
+        if !upright && style.width.is_none() && b.rows.len() == 1 { turned_line_width(first, crop, [dx, dy], width, &text, &advance) } else { width };
     let right_edge = if anchored_right { right_edge } else { width };
     // Every paragraph wrapped on its own; `starts` marks a paragraph's first line (but the first's).
     let (wrapped, starts) = wrap_paragraphs(&text, width + 0.5, |s| advance.of(s));

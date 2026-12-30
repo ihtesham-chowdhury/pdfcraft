@@ -19,12 +19,21 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
             if style.cover.is_none()
                 && let Some(info) = info.pages.get(page)
                 && let Some(b) = editor.text_blocks(page).ok().and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
-                && let Some((paper, ink)) = guard(|| scan_colours::sample(&editor.cos, info, page, &b)).ok().flatten()
+                && let Some((paper, ink, face)) = guard(|| scan_colours::sample(&editor.cos, info, page, &b)).ok().flatten()
             {
                 style.cover = Some(paper);
                 style.color = style.color.or(Some(ink));
                 // A text edit alone leaves the words it doesn't change as the scan shows them.
-                style.changed_words_only = plain;
+                let reflow = b.text.split_whitespace().count() != text.split_whitespace().count()
+                    || text.contains('\n')
+                    || text.chars().any(|c| matches!(c as u32, 0x980..=0x9ff));
+                style.changed_words_only = plain && !reflow;
+                if style.resource.is_none() && style.family.is_none() && style.bold.is_none() {
+                    style.scan_face = pdfcraft_fonts::scan_match::bengali(&text, b.size).or(face);
+                    if style.scan_face.is_some() && b.lines.len() == 1 {
+                        style.changed_words_only = false;
+                    }
+                }
                 // Nothing to redraw: leave undo history and the dirty flag alone.
                 if plain && b.same_words(&text) {
                     return None;

@@ -14132,6 +14132,21 @@ fn narrowing_then_widening_keeps_a_typed_double_space_through_tools() {
     }
 }
 
+#[test]
+fn scan_phrase_insert_resize_and_reopen() {
+    let dir = workdir("scan-insertion-width");
+    let mut a = auto(&dir);
+    let body = "BT /F1 12 Tf 3 Tr 1 0 0 1 72 700 Tm (Monthly) Tj 1 0 0 1 123 700 Tm (Rent) Tj 1 0 0 1 300 700 Tm (Other) Tj ET";
+    std::fs::write(dir.join("scan.pdf"), helvetica_page(body)).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"scan.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(paragraph_texts(&mut a, doc), ["Monthly Rent", "Other"]);
+    ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":1,"text":"Monthly Office Rent","width":160}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"result.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"result.pdf"}))["doc"].as_u64().unwrap();
+    let t = paragraph_texts(&mut a, reopened).join(" ");
+    assert!(t.contains("Monthly Office Rent") && t.contains("Other"), "{t}");
+}
+
 fn paragraph_texts(a: &mut Automation, doc: u64) -> Vec<String> {
     ok(a, "text_paragraphs", json!({ "doc": doc, "page": 1 }))["paragraphs"]
         .as_array()
